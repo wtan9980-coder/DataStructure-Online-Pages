@@ -1,0 +1,102 @@
+name: Deploy static site to GitHub Pages
+
+'on':
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: github-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    if: github.repository == 'wtan9980-coder/DataStructure-Online-Pages' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out the release repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Stage public files from the repository root
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import re
+          from pathlib import Path
+
+          files = {
+              '.nojekyll', 'index.html', 'app.js', 'study.js', 'storage.js',
+              'backup.js', 'python_unicode.js', 'style.css', 'manifest.webmanifest',
+              'icon-192.png', 'icon-512.png', 'data/questions.json', 'data/sources.json',
+              'data/weights.json', 'data/manifest.json', 'data/casefold.json',
+          }
+          for directory in (Path('data'), Path('question-images')):
+              if directory.is_symlink() or not directory.is_dir():
+                  raise SystemExit(f'Expected a regular directory: {directory}')
+
+          contents = {}
+          for name in sorted(files):
+              path = Path(name)
+              if path.is_symlink() or not path.is_file():
+                  raise SystemExit(f'Missing or unsafe release file: {path}')
+              contents[path] = path.read_bytes()
+
+          questions = json.loads(contents[Path('data/questions.json')])
+          manifest = json.loads(contents[Path('data/manifest.json')])
+          references = [image for question in questions for image in question['assets']]
+          names = set(references)
+          if (len(questions) != manifest['questions']
+                  or sum(question['eligible'] for question in questions) != manifest['eligible']
+                  or len(names) != manifest['images'] or len(references) != manifest['imageLinks']):
+              raise SystemExit('Question or image counts differ from the release manifest')
+          for name in sorted(names):
+              if not re.fullmatch(r'[0-9a-f]{64}\.(?:png|jpeg)', name):
+                  raise SystemExit(f'Unexpected question image name: {name}')
+              path = Path('question-images') / name
+              if path.is_symlink() or not path.is_file():
+                  raise SystemExit(f'Missing or unsafe question image: {path}')
+              content = path.read_bytes()
+              if hashlib.sha256(content).hexdigest() != path.stem:
+                  raise SystemExit(f'Question image SHA-256 mismatch: {path}')
+              contents[path] = content
+
+          stage = Path('_site')
+          stage.mkdir()
+          for path, content in contents.items():
+              target = stage / path
+              target.parent.mkdir(parents=True, exist_ok=True)
+              target.write_bytes(content)
+          PY
+
+      - name: Upload the static site
+        uses: actions/upload-pages-artifact@v5
+        with:
+          path: _site
+          include-hidden-files: true
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Check the GitHub Pages configuration
+        uses: actions/configure-pages@v5
+        with:
+          enablement: false
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
